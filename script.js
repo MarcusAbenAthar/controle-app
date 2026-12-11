@@ -901,8 +901,10 @@ function renderChart(canvasId, config) {
 // Configurações são do motorista logado, nunca valores fixos do produto.
 // Nesta fase elas ficam em localStorage, chaveadas pelo id do usuário do
 // Supabase, para não exigir uma nova tabela. KM e tempo são buscados
-// automaticamente pela rota (buscarRotaViagem) e continuam editáveis;
-// pedágios e valor adicional são manuais nesta fase, sem mudar a fórmula.
+// automaticamente pela rota (buscarRotaViagem) e continuam editáveis.
+// Com o Google configurado no backend, pedágio ida+volta também vem
+// automático (estimativa editável); valor adicional continua manual.
+// Nada disso muda a fórmula.
 const ORCAMENTO_CONFIG_PADRAO = {
   carroSemana: 935,
   kmSemana: 1500,
@@ -1094,17 +1096,15 @@ function atualizarOrcamento(salvarConfig = true) {
   return resultado;
 }
 
-// ---- Seleção de endereço e busca automática de rota (KM e tempo) ----
-// Sugestões: Photon/OpenStreetMap, adequado para autocomplete e sem chave
-// no front-end. Rota: OSRM público. Quando o motorista seleciona uma
-// sugestão, guardamos latitude/longitude e a rota usa essas coordenadas,
-// sem geocodificar o texto de novo de forma ambígua. Sem seleção, o botão
-// Buscar ainda tenta geocodificar o texto via Nominatim.
-// Para trocar no futuro por Google Places/Routes (empresas/POIs, pedágio
-// e trânsito), substituir buscarSugestoesEndereco e buscarRotaViagem por
-// chamadas a um backend seguro (ex.: Edge Function do Supabase) que guarde
-// a chave; nunca colocar a chave aqui.
-// Retorno esperado de qualquer provedor de rota: { km, tempoMin }.
+// ---- Seleção de endereço e busca automática de rota ----
+// Primeiro tenta o Google (Places: empresa pelo nome; Routes: KM, tempo
+// com trânsito e pedágio ida/volta) através da Edge Function
+// `google-maps` do Supabase, que guarda a chave no servidor. A chave
+// NUNCA fica aqui no front-end. Se a função não estiver configurada ou
+// falhar, cai automaticamente para o gratuito: sugestões Photon/
+// OpenStreetMap e rota OSRM, com pedágio manual, sem travar a tela.
+// Seleção guarda placeId (Google) e/ou latitude/longitude; a rota usa
+// isso sem geocodificar o texto de novo de forma ambígua.
 let ultimaChaveBuscaRota = '';
 let buscaRotaEmAndamento = false;
 
@@ -1118,6 +1118,65 @@ const orcamentoEnderecoSelecionado = {
 };
 const orcamentoSugestoesTimers = {};
 const orcamentoSugestoesSequencia = { 'orc-inicio': 0, 'orc-destino': 0 };
+// Session token do Places por campo: agrupa autocomplete + place details
+// numa sessão de cobrança; renova depois de selecionar.
+const orcamentoSessionTokens = { 'orc-inicio': null, 'orc-destino': null };
+// Se o Google falhar/não estiver configurado, não fica tentando a cada
+// tecla: espera o cooldown e usa o fallback gratuito nesse meio-tempo.
+let googleMapsCooldownAte = 0;
+// Valor de pedágio preenchido automaticamente; se o endereço mudar,
+// ele sai da tela junto com KM/tempo (não fica pedágio de rota antiga).
+let pedagioAutomaticoOrcamento = null;
+
+function novoSessionTokenOrcamento(campoId) {
+  const token = window.crypto?.randomUUID
+    ? window.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  orcamentoSessionTokens[campoId] = token;
+  return token;
+}
+
+function sessionTokenOrcamento(campoId) {
+  return orcamentoSessionTokens[campoId] || novoSessionTokenOrcamento(campoId);
+}
+
+async function chamarGoogleMaps(corpo) {
+  if (Date.now() < googleMapsCooldownAte) {
+    throw new Error('google_indisponivel');
+  }
+  if (!supabaseClient?.functions?.invoke) {
+    throw new Error('google_indisponivel');
+  }
+  let resultado;
+  try {
+    resultado = await Promise.race([
+      supabaseClient.functions.invoke('google-maps', { body: corpo }),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('google_timeout')), 12000),
+      ),
+    ]);
+  } catch (error) {
+    googleMapsCooldownAte = Date.now() + 60_000;
+    throw error;
+  }
+  const { data, error } = resultado || {};
+  if (error) {
+    let codigo = '';
+    try {
+      const detalhe = await error.context?.clone?.().json();
+      codigo = detalhe?.error?.code || '';
+    } catch (e) { /* sem detalhe legível: trata como indisponível */ }
+    // Não configurado/sem sessão: cooldown longo, fallback assume.
+    googleMapsCooldownAte =
+      Date.now() + (codigo === 'google_nao_configurado' ? 10 * 60_000 : 60_000);
+    throw new Error(codigo || 'google_indisponivel');
+  }
+  if (data?.error) {
+    googleMapsCooldownAte = Date.now() + 60_000;
+    throw new Error(data.error.code || 'google_erro');
+  }
+  return data;
+}
 
 const UF_POR_ESTADO = {
   Acre: 'AC', Alagoas: 'AL', Amapá: 'AP', Amazonas: 'AM', Bahia: 'BA',
@@ -1130,9 +1189,22 @@ const UF_POR_ESTADO = {
   Tocantins: 'TO',
 };
 
-function limparKmTempoOrcamento() {
+function limparCamposRotaAutomatica() {
   if (el('orc-km')) el('orc-km').value = '';
   if (el('orc-tempo')) el('orc-tempo').value = '';
+  const pedagios = el('orc-pedagios');
+  if (
+    pedagios &&
+    pedagioAutomaticoOrcamento !== null &&
+    pedagios.value === pedagioAutomaticoOrcamento
+  ) {
+    pedagios.value = '';
+  }
+  pedagioAutomaticoOrcamento = null;
+}
+
+function limparKmTempoOrcamento() {
+  limparCamposRotaAutomatica();
   ultimaChaveBuscaRota = '';
   atualizarOrcamento();
 }
@@ -1163,6 +1235,9 @@ function formatarSugestaoEndereco(propriedades = {}) {
 }
 
 function textoEnderecoSelecionado(sugestao, textoDigitado = '') {
+  if (sugestao.fonte === 'google') {
+    return [sugestao.titulo, sugestao.subtitulo].filter(Boolean).join(', ');
+  }
   let titulo = sugestao.titulo;
   // Se o motorista digitou o número e a sugestão é só o trecho da rua,
   // preserva o número no texto final. As coordenadas continuam as da
@@ -1178,7 +1253,7 @@ function textoEnderecoSelecionado(sugestao, textoDigitado = '') {
   return [...new Set(partes)].join(', ');
 }
 
-async function buscarSugestoesEndereco(texto) {
+async function buscarSugestoesPhoton(texto) {
   const params = new URLSearchParams({
     q: texto,
     limit: '10',
@@ -1219,6 +1294,36 @@ async function buscarSugestoesEndereco(texto) {
     .slice(0, 5);
 }
 
+async function buscarSugestoesEndereco(texto, campoId) {
+  try {
+    const dados = await chamarGoogleMaps({
+      action: 'autocomplete',
+      input: texto,
+      sessionToken: sessionTokenOrcamento(campoId),
+    });
+    const sugestoes = (Array.isArray(dados?.sugestoes) ? dados.sugestoes : [])
+      .filter((sugestao) => sugestao?.placeId && sugestao?.titulo)
+      .slice(0, 5)
+      .map((sugestao) => ({
+        fonte: 'google',
+        placeId: sugestao.placeId,
+        titulo: sugestao.titulo,
+        subtitulo: sugestao.subtitulo || '',
+        numero: '',
+        distrito: '',
+        cidadeUf: '',
+        cep: '',
+        lat: null,
+        lon: null,
+      }));
+    if (sugestoes.length) return sugestoes;
+  } catch (error) {
+    // Google não configurado/indisponível: fallback gratuito abaixo,
+    // sem mensagem assustadora para o motorista.
+  }
+  return buscarSugestoesPhoton(texto);
+}
+
 function mostrarMensagemSugestoes(campoId, mensagem) {
   const config = ORCAMENTO_ENDERECOS[campoId];
   const lista = el(config.sugestoesId);
@@ -1232,17 +1337,42 @@ function mostrarMensagemSugestoes(campoId, mensagem) {
   el(campoId)?.setAttribute('aria-expanded', 'true');
 }
 
-function selecionarSugestaoEndereco(campoId, sugestao) {
+async function selecionarSugestaoEndereco(campoId, sugestao) {
   const campo = el(campoId);
   if (!campo) return;
-  const texto = textoEnderecoSelecionado(sugestao, campo.value);
-  orcamentoEnderecoSelecionado[campoId] = {
-    texto,
-    lat: sugestao.lat,
-    lon: sugestao.lon,
+  let selecionado = {
+    texto: textoEnderecoSelecionado(sugestao, campo.value),
+    fonte: sugestao.fonte || 'photon',
+    placeId: sugestao.placeId || null,
+    lat: Number.isFinite(sugestao.lat) ? sugestao.lat : null,
+    lon: Number.isFinite(sugestao.lon) ? sugestao.lon : null,
   };
-  campo.value = texto;
   fecharSugestoesEndereco(campoId);
+  if (selecionado.fonte === 'google' && selecionado.placeId) {
+    const msg = el('orc-rota-msg');
+    if (msg) msg.textContent = 'Confirmando endereço selecionado...';
+    try {
+      const lugar = await chamarGoogleMaps({
+        action: 'place',
+        placeId: selecionado.placeId,
+        sessionToken: sessionTokenOrcamento(campoId),
+      });
+      const nome = lugar?.nome || sugestao.titulo;
+      const endereco = lugar?.endereco || sugestao.subtitulo;
+      selecionado = {
+        ...selecionado,
+        texto: [nome, endereco].filter(Boolean).join(', '),
+        lat: Number.isFinite(lugar?.lat) ? lugar.lat : null,
+        lon: Number.isFinite(lugar?.lng) ? lugar.lng : null,
+      };
+    } catch (error) {
+      // Sem detalhes, o placeId sozinho já resolve a rota no Google.
+    }
+    novoSessionTokenOrcamento(campoId);
+  }
+  const texto = selecionado.texto;
+  orcamentoEnderecoSelecionado[campoId] = selecionado;
+  campo.value = texto;
   limparKmTempoOrcamento();
 
   const inicioSelecionado = orcamentoEnderecoSelecionado['orc-inicio'];
@@ -1321,7 +1451,7 @@ function agendarSugestoesEndereco(campoId) {
     if (document.activeElement !== el(campoId)) return;
     mostrarMensagemSugestoes(campoId, 'Buscando endereços...');
     try {
-      const sugestoes = await buscarSugestoesEndereco(texto);
+      const sugestoes = await buscarSugestoesEndereco(texto, campoId);
       if (sequencia !== orcamentoSugestoesSequencia[campoId]) return;
       if (document.activeElement !== el(campoId)) return;
       if ((el(campoId)?.value.trim() || '') !== texto) return;
@@ -1391,9 +1521,11 @@ function chaveBuscaRota(inicio, destino) {
     String(valor || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
   const parte = (campoId, texto) => {
     const selecionado = orcamentoEnderecoSelecionado[campoId];
-    return selecionado
-      ? `${selecionado.lat.toFixed(6)},${selecionado.lon.toFixed(6)}`
-      : normalizar(texto);
+    if (selecionado?.placeId) return `place:${selecionado.placeId}`;
+    if (Number.isFinite(selecionado?.lat) && Number.isFinite(selecionado?.lon)) {
+      return `${selecionado.lat.toFixed(6)},${selecionado.lon.toFixed(6)}`;
+    }
+    return normalizar(texto);
   };
   return `${parte('orc-inicio', inicio)}|${parte('orc-destino', destino)}`;
 }
@@ -1441,7 +1573,7 @@ async function geocodificarEnderecoOrcamento(endereco, rotulo) {
   return { lat, lon };
 }
 
-async function buscarRotaViagem(inicio, destino) {
+async function buscarRotaOsrm(inicio, destino) {
   const inicioSelecionado = orcamentoEnderecoSelecionado['orc-inicio'];
   const destinoSelecionado = orcamentoEnderecoSelecionado['orc-destino'];
 
@@ -1483,7 +1615,45 @@ async function buscarRotaViagem(inicio, destino) {
   return {
     km: Math.round(distanciaMetros / 100) / 10,
     tempoMin: Math.ceil(duracaoSegundos / 60),
+    fonte: 'osrm',
   };
+}
+
+function pontoGoogleOrcamento(campoId, texto) {
+  const selecionado = orcamentoEnderecoSelecionado[campoId];
+  if (selecionado?.placeId) return { placeId: selecionado.placeId };
+  if (Number.isFinite(selecionado?.lat) && Number.isFinite(selecionado?.lon)) {
+    return { lat: selecionado.lat, lng: selecionado.lon };
+  }
+  return { address: texto };
+}
+
+async function buscarRotaViagem(inicio, destino) {
+  try {
+    const dados = await chamarGoogleMaps({
+      action: 'route',
+      origin: pontoGoogleOrcamento('orc-inicio', inicio),
+      destination: pontoGoogleOrcamento('orc-destino', destino),
+    });
+    const km = Number(dados?.km);
+    const tempoMin = Number(dados?.tempoMin);
+    if (!Number.isFinite(km) || km <= 0 || !Number.isFinite(tempoMin)) {
+      throw new Error('google_resposta_invalida');
+    }
+    return {
+      km,
+      tempoMin,
+      fonte: 'google',
+      pedagioIda: dados.pedagioIda ?? null,
+      pedagioVolta: dados.pedagioVolta ?? null,
+      pedagioTotal: dados.pedagioTotal ?? null,
+      moeda: dados.moeda || null,
+      pedagioDisponivel: Boolean(dados.pedagioDisponivel),
+    };
+  } catch (error) {
+    // Fallback gratuito: KM/tempo pelo OSRM e pedágio manual.
+    return buscarRotaOsrm(inicio, destino);
+  }
 }
 
 async function buscarKmTempoOrcamento({ forcar = false } = {}) {
@@ -1506,9 +1676,9 @@ async function buscarKmTempoOrcamento({ forcar = false } = {}) {
 
   buscaRotaEmAndamento = true;
   ultimaChaveBuscaRota = chave;
-  // Nova busca: KM/tempo antigos saem da tela até a rota nova chegar.
-  if (el('orc-km')) el('orc-km').value = '';
-  if (el('orc-tempo')) el('orc-tempo').value = '';
+  // Nova busca: KM/tempo/pedágio automático antigos saem da tela até
+  // a rota nova chegar.
+  limparCamposRotaAutomatica();
   atualizarOrcamento();
   if (botao) {
     botao.disabled = true;
@@ -1533,11 +1703,31 @@ async function buscarKmTempoOrcamento({ forcar = false } = {}) {
 
     el('orc-km').value = rota.km.toFixed(1);
     el('orc-tempo').value = rota.tempoMin;
+    let detalhePedagio = 'pedágios continuam manuais.';
+    if (
+      rota.fonte === 'google' &&
+      rota.pedagioDisponivel &&
+      Number.isFinite(rota.pedagioTotal) &&
+      (!rota.moeda || rota.moeda === 'BRL')
+    ) {
+      // Pedágio ida+volta já somado no campo: valor adicional é só
+      // para outra coisa, senão o pedágio de volta entra duas vezes.
+      el('orc-pedagios').value = rota.pedagioTotal.toFixed(2);
+      pedagioAutomaticoOrcamento = el('orc-pedagios').value;
+      detalhePedagio =
+        `pedágio estimado ida ${formatCurrency(rota.pedagioIda)} + volta ` +
+        `${formatCurrency(rota.pedagioVolta)} = ${formatCurrency(rota.pedagioTotal)}, ` +
+        'já somado no campo Pedágios e editável. Não coloque o pedágio ' +
+        'de volta no valor adicional.';
+    } else if (rota.fonte === 'google') {
+      detalhePedagio =
+        'o Google não retornou pedágio para essa rota; confira e preencha manualmente.';
+    }
     atualizarOrcamento();
     if (msg) {
       msg.textContent =
         `Rota encontrada: ${formatarNumero(rota.km)} km, cerca de ` +
-        `${rota.tempoMin} min. Confira os endereços; pedágios continuam manuais.`;
+        `${rota.tempoMin} min. Confira os endereços; ${detalhePedagio}`;
     }
   } catch (error) {
     // Permite tentar de novo o mesmo par depois de um erro e nunca
@@ -1662,6 +1852,13 @@ function setupEventListeners() {
   el('btn-orc-buscar-rota')?.addEventListener('click', () =>
     buscarKmTempoOrcamento({ forcar: true }),
   );
+  // Pedágio editado na mão deixa de ser automático: mudar o endereço
+  // depois não apaga o valor que o motorista conferiu.
+  el('orc-pedagios')?.addEventListener('input', (event) => {
+    if (event.target.value !== pedagioAutomaticoOrcamento) {
+      pedagioAutomaticoOrcamento = null;
+    }
+  });
   setupAutocompleteEnderecoOrcamento();
   el('btn-orc-copiar')?.addEventListener('click', copiarTextoOrcamento);
   el('btn-orc-compartilhar')?.addEventListener('click', compartilharTextoOrcamento);
