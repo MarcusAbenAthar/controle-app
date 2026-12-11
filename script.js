@@ -1094,20 +1094,308 @@ function atualizarOrcamento(salvarConfig = true) {
   return resultado;
 }
 
-// ---- Busca automática de rota (KM e tempo) ----
-// Provedor atual, sem chave no front-end: geocodificação Nominatim/
-// OpenStreetMap + rota OSRM público. Para trocar no futuro por Google
-// Routes (pedágio, trânsito e horário de partida), basta substituir
-// buscarRotaViagem por uma chamada a um backend seguro (ex.: Edge
-// Function do Supabase) que guarde a chave; nunca colocar a chave aqui.
-// Retorno esperado de qualquer provedor: { km, tempoMin }.
+// ---- Seleção de endereço e busca automática de rota (KM e tempo) ----
+// Sugestões: Photon/OpenStreetMap, adequado para autocomplete e sem chave
+// no front-end. Rota: OSRM público. Quando o motorista seleciona uma
+// sugestão, guardamos latitude/longitude e a rota usa essas coordenadas,
+// sem geocodificar o texto de novo de forma ambígua. Sem seleção, o botão
+// Buscar ainda tenta geocodificar o texto via Nominatim.
+// Para trocar no futuro por Google Places/Routes (empresas/POIs, pedágio
+// e trânsito), substituir buscarSugestoesEndereco e buscarRotaViagem por
+// chamadas a um backend seguro (ex.: Edge Function do Supabase) que guarde
+// a chave; nunca colocar a chave aqui.
+// Retorno esperado de qualquer provedor de rota: { km, tempoMin }.
 let ultimaChaveBuscaRota = '';
 let buscaRotaEmAndamento = false;
+
+const ORCAMENTO_ENDERECOS = {
+  'orc-inicio': { sugestoesId: 'orc-inicio-sugestoes', rotulo: 'início' },
+  'orc-destino': { sugestoesId: 'orc-destino-sugestoes', rotulo: 'destino' },
+};
+const orcamentoEnderecoSelecionado = {
+  'orc-inicio': null,
+  'orc-destino': null,
+};
+const orcamentoSugestoesTimers = {};
+const orcamentoSugestoesSequencia = { 'orc-inicio': 0, 'orc-destino': 0 };
+
+const UF_POR_ESTADO = {
+  Acre: 'AC', Alagoas: 'AL', Amapá: 'AP', Amazonas: 'AM', Bahia: 'BA',
+  Ceará: 'CE', 'Distrito Federal': 'DF', 'Espírito Santo': 'ES', Goiás: 'GO',
+  Maranhão: 'MA', 'Mato Grosso': 'MT', 'Mato Grosso do Sul': 'MS',
+  'Minas Gerais': 'MG', Pará: 'PA', Paraíba: 'PB', Paraná: 'PR',
+  Pernambuco: 'PE', Piauí: 'PI', 'Rio de Janeiro': 'RJ',
+  'Rio Grande do Norte': 'RN', 'Rio Grande do Sul': 'RS', Rondônia: 'RO',
+  Roraima: 'RR', 'Santa Catarina': 'SC', 'São Paulo': 'SP', Sergipe: 'SE',
+  Tocantins: 'TO',
+};
+
+function limparKmTempoOrcamento() {
+  if (el('orc-km')) el('orc-km').value = '';
+  if (el('orc-tempo')) el('orc-tempo').value = '';
+  ultimaChaveBuscaRota = '';
+  atualizarOrcamento();
+}
+
+function fecharSugestoesEndereco(campoId) {
+  const config = ORCAMENTO_ENDERECOS[campoId];
+  if (!config) return;
+  orcamentoSugestoesSequencia[campoId] += 1;
+  clearTimeout(orcamentoSugestoesTimers[campoId]);
+  el(config.sugestoesId)?.classList.add('hidden');
+  el(campoId)?.setAttribute('aria-expanded', 'false');
+}
+
+function fecharTodasSugestoesEndereco() {
+  Object.keys(ORCAMENTO_ENDERECOS).forEach(fecharSugestoesEndereco);
+}
+
+function formatarSugestaoEndereco(propriedades = {}) {
+  const rua = propriedades.street || propriedades.name || '';
+  const numero = propriedades.housenumber || '';
+  const titulo = [rua, numero].filter(Boolean).join(', ') || 'Endereço sem nome';
+  const uf = UF_POR_ESTADO[propriedades.state] || propriedades.state || '';
+  const cidadeUf = [propriedades.city, uf].filter(Boolean).join(' - ');
+  const subtitulo = [propriedades.district, cidadeUf, propriedades.postcode]
+    .filter(Boolean)
+    .join(' • ');
+  return { titulo, subtitulo };
+}
+
+function textoEnderecoSelecionado(sugestao, textoDigitado = '') {
+  let titulo = sugestao.titulo;
+  // Se o motorista digitou o número e a sugestão é só o trecho da rua,
+  // preserva o número no texto final. As coordenadas continuam as da
+  // sugestão selecionada.
+  if (!sugestao.numero) {
+    const numeroDigitado = String(textoDigitado).match(/(?:,|\s)(\d{1,6})(?:\s|,|$)/)?.[1];
+    if (numeroDigitado && !titulo.includes(numeroDigitado)) {
+      titulo = `${titulo}, ${numeroDigitado}`;
+    }
+  }
+  const partes = [titulo, sugestao.distrito, sugestao.cidadeUf, sugestao.cep]
+    .filter(Boolean);
+  return [...new Set(partes)].join(', ');
+}
+
+async function buscarSugestoesEndereco(texto) {
+  const params = new URLSearchParams({
+    q: texto,
+    limit: '10',
+    // Viés para a região de Campinas, onde o motorista costuma rodar.
+    lat: '-22.9',
+    lon: '-47.06',
+  });
+  const dados = await fetchJsonComTimeout(
+    `https://photon.komoot.io/api?${params.toString()}`,
+    10000,
+  );
+  const vistos = new Set();
+  return (Array.isArray(dados?.features) ? dados.features : [])
+    .filter((feature) => feature?.properties?.countrycode === 'BR')
+    .map((feature) => {
+      const propriedades = feature.properties || {};
+      const [lon, lat] = feature.geometry?.coordinates || [];
+      const { titulo, subtitulo } = formatarSugestaoEndereco(propriedades);
+      const uf = UF_POR_ESTADO[propriedades.state] || propriedades.state || '';
+      return {
+        titulo,
+        subtitulo,
+        numero: propriedades.housenumber || '',
+        distrito: propriedades.district || '',
+        cidadeUf: [propriedades.city, uf].filter(Boolean).join(' - '),
+        cep: propriedades.postcode || '',
+        lat: Number(lat),
+        lon: Number(lon),
+      };
+    })
+    .filter((sugestao) => {
+      if (!Number.isFinite(sugestao.lat) || !Number.isFinite(sugestao.lon)) return false;
+      const chave = `${sugestao.titulo}|${sugestao.subtitulo}|${sugestao.lat.toFixed(5)},${sugestao.lon.toFixed(5)}`;
+      if (vistos.has(chave)) return false;
+      vistos.add(chave);
+      return true;
+    })
+    .slice(0, 5);
+}
+
+function mostrarMensagemSugestoes(campoId, mensagem) {
+  const config = ORCAMENTO_ENDERECOS[campoId];
+  const lista = el(config.sugestoesId);
+  if (!lista) return;
+  lista.replaceChildren();
+  const item = document.createElement('div');
+  item.className = 'orc-sugestoes-msg';
+  item.textContent = mensagem;
+  lista.appendChild(item);
+  lista.classList.remove('hidden');
+  el(campoId)?.setAttribute('aria-expanded', 'true');
+}
+
+function selecionarSugestaoEndereco(campoId, sugestao) {
+  const campo = el(campoId);
+  if (!campo) return;
+  const texto = textoEnderecoSelecionado(sugestao, campo.value);
+  orcamentoEnderecoSelecionado[campoId] = {
+    texto,
+    lat: sugestao.lat,
+    lon: sugestao.lon,
+  };
+  campo.value = texto;
+  fecharSugestoesEndereco(campoId);
+  limparKmTempoOrcamento();
+
+  const inicioSelecionado = orcamentoEnderecoSelecionado['orc-inicio'];
+  const destinoSelecionado = orcamentoEnderecoSelecionado['orc-destino'];
+  if (inicioSelecionado && destinoSelecionado) {
+    buscarKmTempoOrcamento({ forcar: true });
+  } else {
+    const msg = el('orc-rota-msg');
+    if (msg) {
+      msg.textContent = 'Endereço selecionado. Selecione também o outro endereço para buscar KM e tempo.';
+    }
+  }
+}
+
+function renderizarSugestoesEndereco(campoId, sugestoes) {
+  const config = ORCAMENTO_ENDERECOS[campoId];
+  const lista = el(config.sugestoesId);
+  if (!lista) return;
+  lista.replaceChildren();
+
+  if (!sugestoes.length) {
+    mostrarMensagemSugestoes(
+      campoId,
+      'Nenhum endereço encontrado. Inclua bairro e cidade, ou busque pela rua da empresa.',
+    );
+    return;
+  }
+
+  sugestoes.forEach((sugestao) => {
+    const botao = document.createElement('button');
+    botao.type = 'button';
+    botao.className = 'orc-sugestao';
+    botao.setAttribute('role', 'option');
+
+    const titulo = document.createElement('strong');
+    titulo.textContent = sugestao.titulo;
+    botao.appendChild(titulo);
+
+    if (sugestao.subtitulo) {
+      const subtitulo = document.createElement('span');
+      subtitulo.textContent = sugestao.subtitulo;
+      botao.appendChild(subtitulo);
+    }
+
+    // pointerdown antes do blur do campo, para o toque não fechar a lista
+    // antes de registrar a seleção no celular.
+    botao.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      selecionarSugestaoEndereco(campoId, sugestao);
+    });
+    botao.addEventListener('click', (event) => {
+      event.preventDefault();
+      // Toque/mouse já selecionou no pointerdown. Teclado (Enter/Espaço)
+      // gera click sem pointerdown, então seleciona aqui.
+      if (event.detail === 0) selecionarSugestaoEndereco(campoId, sugestao);
+    });
+    lista.appendChild(botao);
+  });
+
+  lista.classList.remove('hidden');
+  el(campoId)?.setAttribute('aria-expanded', 'true');
+}
+
+function agendarSugestoesEndereco(campoId) {
+  clearTimeout(orcamentoSugestoesTimers[campoId]);
+  const texto = el(campoId)?.value.trim() || '';
+  const sequencia = ++orcamentoSugestoesSequencia[campoId];
+
+  if (texto.length < 3) {
+    fecharSugestoesEndereco(campoId);
+    return;
+  }
+
+  orcamentoSugestoesTimers[campoId] = setTimeout(async () => {
+    if (sequencia !== orcamentoSugestoesSequencia[campoId]) return;
+    if (document.activeElement !== el(campoId)) return;
+    mostrarMensagemSugestoes(campoId, 'Buscando endereços...');
+    try {
+      const sugestoes = await buscarSugestoesEndereco(texto);
+      if (sequencia !== orcamentoSugestoesSequencia[campoId]) return;
+      if (document.activeElement !== el(campoId)) return;
+      if ((el(campoId)?.value.trim() || '') !== texto) return;
+      renderizarSugestoesEndereco(campoId, sugestoes);
+    } catch (error) {
+      if (sequencia !== orcamentoSugestoesSequencia[campoId]) return;
+      mostrarMensagemSugestoes(
+        campoId,
+        'Não consegui buscar sugestões agora. Confira a conexão ou complete o endereço com bairro e cidade.',
+      );
+    }
+  }, 600);
+}
+
+function aoEditarEnderecoOrcamento(campoId) {
+  const campo = el(campoId);
+  const selecionado = orcamentoEnderecoSelecionado[campoId];
+  if (selecionado && campo.value !== selecionado.texto) {
+    orcamentoEnderecoSelecionado[campoId] = null;
+  }
+  // Endereço mudou: KM/tempo da rota anterior não valem mais.
+  limparKmTempoOrcamento();
+  agendarSugestoesEndereco(campoId);
+}
+
+function setupAutocompleteEnderecoOrcamento() {
+  Object.keys(ORCAMENTO_ENDERECOS).forEach((campoId) => {
+    const campo = el(campoId);
+    if (!campo) return;
+    campo.addEventListener('input', () => aoEditarEnderecoOrcamento(campoId));
+    campo.addEventListener('focus', () => {
+      if (!orcamentoEnderecoSelecionado[campoId]) {
+        agendarSugestoesEndereco(campoId);
+      }
+    });
+    campo.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') fecharSugestoesEndereco(campoId);
+      if (event.key === 'ArrowDown') {
+        const primeira = el(ORCAMENTO_ENDERECOS[campoId].sugestoesId)
+          ?.querySelector('.orc-sugestao');
+        if (primeira) {
+          event.preventDefault();
+          primeira.focus();
+        }
+      }
+    });
+    campo.addEventListener('change', () => {
+      // Se o motorista só passou para o outro campo de endereço, ainda
+      // vai selecionar/digitar; não busca rota no meio da edição.
+      setTimeout(() => {
+        const ativo = document.activeElement?.id;
+        if (ativo === 'orc-inicio' || ativo === 'orc-destino') return;
+        buscarKmTempoOrcamento();
+      }, 0);
+    });
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest?.('.orc-endereco-wrap')) {
+      fecharTodasSugestoesEndereco();
+    }
+  });
+}
 
 function chaveBuscaRota(inicio, destino) {
   const normalizar = (valor) =>
     String(valor || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
-  return `${normalizar(inicio)}|${normalizar(destino)}`;
+  const parte = (campoId, texto) => {
+    const selecionado = orcamentoEnderecoSelecionado[campoId];
+    return selecionado
+      ? `${selecionado.lat.toFixed(6)},${selecionado.lon.toFixed(6)}`
+      : normalizar(texto);
+  };
+  return `${parte('orc-inicio', inicio)}|${parte('orc-destino', destino)}`;
 }
 
 async function fetchJsonComTimeout(url, timeoutMs = 12000) {
@@ -1147,17 +1435,36 @@ async function geocodificarEnderecoOrcamento(endereco, rotulo) {
   const lon = Number(primeiro?.lon);
   if (!primeiro || !Number.isFinite(lat) || !Number.isFinite(lon)) {
     throw new Error(
-      `Não encontrei o endereço de ${rotulo}. Confira e tente deixar mais completo, com cidade e estado.`,
+      `Não encontrei o endereço de ${rotulo}. Selecione uma sugestão ou deixe o endereço mais completo, com bairro, cidade e estado.`,
     );
   }
   return { lat, lon };
 }
 
 async function buscarRotaViagem(inicio, destino) {
-  const origem = await geocodificarEnderecoOrcamento(inicio, 'início');
-  // Nominatim público pede no máximo 1 requisição por segundo.
-  await new Promise((resolve) => setTimeout(resolve, 1100));
-  const chegada = await geocodificarEnderecoOrcamento(destino, 'destino');
+  const inicioSelecionado = orcamentoEnderecoSelecionado['orc-inicio'];
+  const destinoSelecionado = orcamentoEnderecoSelecionado['orc-destino'];
+
+  let origem = inicioSelecionado
+    ? { lat: inicioSelecionado.lat, lon: inicioSelecionado.lon }
+    : null;
+  let geocodificou = false;
+  if (!origem) {
+    origem = await geocodificarEnderecoOrcamento(inicio, 'início');
+    geocodificou = true;
+  }
+
+  let chegada = destinoSelecionado
+    ? { lat: destinoSelecionado.lat, lon: destinoSelecionado.lon }
+    : null;
+  if (!chegada) {
+    // Nominatim público pede no máximo 1 requisição por segundo.
+    if (geocodificou) {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    }
+    chegada = await geocodificarEnderecoOrcamento(destino, 'destino');
+  }
+
   const coordenadas =
     `${origem.lon},${origem.lat};${chegada.lon},${chegada.lat}`;
   const dados = await fetchJsonComTimeout(
@@ -1186,8 +1493,9 @@ async function buscarKmTempoOrcamento({ forcar = false } = {}) {
   const botao = el('btn-orc-buscar-rota');
 
   if (!inicio || !destino) {
+    limparKmTempoOrcamento();
     if (forcar && msg) {
-      msg.textContent = 'Preencha o endereço de início e o de destino para buscar KM e tempo.';
+      msg.textContent = 'Preencha e selecione o endereço de início e o de destino para buscar KM e tempo.';
     }
     return;
   }
@@ -1198,6 +1506,10 @@ async function buscarKmTempoOrcamento({ forcar = false } = {}) {
 
   buscaRotaEmAndamento = true;
   ultimaChaveBuscaRota = chave;
+  // Nova busca: KM/tempo antigos saem da tela até a rota nova chegar.
+  if (el('orc-km')) el('orc-km').value = '';
+  if (el('orc-tempo')) el('orc-tempo').value = '';
+  atualizarOrcamento();
   if (botao) {
     botao.disabled = true;
     botao.textContent = 'Buscando rota...';
@@ -1214,6 +1526,7 @@ async function buscarKmTempoOrcamento({ forcar = false } = {}) {
     );
     if (chaveAtual !== chave) {
       if (ultimaChaveBuscaRota === chave) ultimaChaveBuscaRota = '';
+      limparKmTempoOrcamento();
       queueMicrotask(() => buscarKmTempoOrcamento());
       return;
     }
@@ -1227,8 +1540,10 @@ async function buscarKmTempoOrcamento({ forcar = false } = {}) {
         `${rota.tempoMin} min. Confira os endereços; pedágios continuam manuais.`;
     }
   } catch (error) {
-    // Permite tentar de novo o mesmo par depois de um erro.
+    // Permite tentar de novo o mesmo par depois de um erro e nunca
+    // mantém KM/tempo de uma rota anterior.
     if (ultimaChaveBuscaRota === chave) ultimaChaveBuscaRota = '';
+    limparKmTempoOrcamento();
     if (msg) {
       const mensagemConhecida = /^(Não |Serviço |A busca )/.test(error?.message || '');
       msg.textContent = mensagemConhecida
@@ -1272,7 +1587,13 @@ async function compartilharTextoOrcamento() {
 }
 
 if (typeof window !== 'undefined') {
-  window.ControleOrcamento = { calcular: calcularOrcamentoValores, buscarRota: buscarRotaViagem };
+  window.ControleOrcamento = {
+    calcular: calcularOrcamentoValores,
+    buscarRota: buscarRotaViagem,
+    buscarSugestoes: buscarSugestoesEndereco,
+    selecionarEndereco: selecionarSugestaoEndereco,
+    enderecosSelecionados: orcamentoEnderecoSelecionado,
+  };
 }
 
 function setActiveView(viewName) {
@@ -1341,9 +1662,7 @@ function setupEventListeners() {
   el('btn-orc-buscar-rota')?.addEventListener('click', () =>
     buscarKmTempoOrcamento({ forcar: true }),
   );
-  ['orc-inicio', 'orc-destino'].forEach((campo) => {
-    el(campo)?.addEventListener('change', () => buscarKmTempoOrcamento());
-  });
+  setupAutocompleteEnderecoOrcamento();
   el('btn-orc-copiar')?.addEventListener('click', copiarTextoOrcamento);
   el('btn-orc-compartilhar')?.addEventListener('click', compartilharTextoOrcamento);
   document.querySelectorAll('.report-periods button').forEach((button) => {

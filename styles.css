@@ -729,3 +729,67 @@ textarea:focus {
   opacity: 0.65;
   transform: none;
 }
+
+/* Sugestões de endereço do orçamento */
+.orc-endereco-wrap {
+  position: relative;
+}
+
+.orc-sugestoes {
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 16px;
+  background: rgba(10, 16, 24, 0.98);
+  box-shadow: 0 18px 42px rgba(1, 7, 14, 0.45);
+}
+
+.orc-sugestao {
+  display: block;
+  width: 100%;
+  padding: 13px 14px;
+  border: 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.orc-sugestao:last-child {
+  border-bottom: 0;
+}
+
+.orc-sugestao strong {
+  display: block;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.orc-sugestao span {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.orc-sugestao:hover,
+.orc-sugestao:focus-visible,
+.orc-sugestao:active {
+  background: rgba(45, 125, 255, 0.16);
+  outline: none;
+}
+
+.orc-sugestoes-msg {
+  padding: 13px 14px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}

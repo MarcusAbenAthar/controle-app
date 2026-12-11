@@ -16,10 +16,10 @@
     />
     <meta name="apple-mobile-web-app-title" content="Controle" />
 
-    <link rel="stylesheet" href="styles.css?v=4" />
+    <link rel="stylesheet" href="styles.css?v=5" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="script.js?v=4" defer></script>
+    <script src="script.js?v=5" defer></script>
   </head>
   <body>
     <div id="auth-screen" class="card">
@@ -305,18 +305,50 @@
             <span class="small">KM e tempo automáticos pela rota</span>
           </div>
 
-          <label for="orc-inicio">Endereço de início</label>
-          <input type="text" id="orc-inicio" placeholder="Ex.: Campinas" autocomplete="street-address" />
+          <div class="orc-endereco-wrap">
+            <label for="orc-inicio">Endereço de início</label>
+            <input
+              type="text"
+              id="orc-inicio"
+              placeholder="Rua, número, bairro, cidade"
+              autocomplete="off"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="orc-inicio-sugestoes"
+            />
+            <div
+              id="orc-inicio-sugestoes"
+              class="orc-sugestoes hidden"
+              role="listbox"
+              aria-label="Sugestões de endereço de início"
+            ></div>
+          </div>
 
-          <label for="orc-destino">Endereço de destino</label>
-          <input type="text" id="orc-destino" placeholder="Ex.: Jundiaí" autocomplete="street-address" />
+          <div class="orc-endereco-wrap">
+            <label for="orc-destino">Endereço de destino</label>
+            <input
+              type="text"
+              id="orc-destino"
+              placeholder="Empresa ou rua, bairro, cidade"
+              autocomplete="off"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="orc-destino-sugestoes"
+            />
+            <div
+              id="orc-destino-sugestoes"
+              class="orc-sugestoes hidden"
+              role="listbox"
+              aria-label="Sugestões de endereço de destino"
+            ></div>
+          </div>
 
           <button class="btn btn-secondary" id="btn-orc-buscar-rota" type="button">
             Buscar KM e tempo
           </button>
           <div id="orc-rota-msg" class="small config-msg orc-rota-msg" role="status" aria-live="polite"></div>
           <p class="small orc-atribuicao">
-            Rota © OpenStreetMap / OSRM. Tempo estimado sem trânsito ao vivo;
+            Endereços e rota © OpenStreetMap / Photon / OSRM. Tempo estimado sem trânsito ao vivo;
             pedágios continuam manuais e editáveis nesta fase.
           </p>
 
@@ -342,8 +374,9 @@
             </div>
           </div>
           <p class="small config-note">
-            Ao preencher início e destino, KM e tempo são buscados
-            automaticamente e continuam editáveis. Pedágios são manuais
+            Digite e selecione o endereço correto nas sugestões. Com início
+            e destino selecionados, KM e tempo são buscados automaticamente
+            e continuam editáveis. Pedágios são manuais
             nesta fase. Use o valor adicional para incluir algo manual, por
             exemplo o pedágio da volta.
           </p>
