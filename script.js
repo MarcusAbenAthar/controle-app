@@ -62,6 +62,7 @@ function mostrarAuth() {
 function mostrarApp() {
   el('auth-screen').classList.add('hidden');
   el('app-screen').classList.remove('hidden');
+  carregarConfigOrcamento();
   setActiveView('lancamentos');
   carregarDados();
 }
@@ -896,24 +897,260 @@ function renderChart(canvasId, config) {
   });
 }
 
+// ---- Orçamento de viagem particular ----
+// Configurações são do motorista logado, nunca valores fixos do produto.
+// Nesta fase elas ficam em localStorage, chaveadas pelo id do usuário do
+// Supabase, para não exigir uma nova tabela. KM, tempo e pedágios são
+// editáveis manualmente; uma rota automática futura só preencherá esses
+// campos, sem mudar a fórmula abaixo.
+const ORCAMENTO_CONFIG_PADRAO = {
+  carroSemana: 935,
+  kmSemana: 1500,
+  consumoKmLitro: 10,
+  precoCombustivel: 3.7,
+  valorMinuto: 0.5,
+};
+
+const ORCAMENTO_CAMPOS_CONFIG = {
+  carroSemana: 'cfg-carro-semana',
+  kmSemana: 'cfg-km-semana',
+  consumoKmLitro: 'cfg-consumo',
+  precoCombustivel: 'cfg-combustivel-preco',
+  valorMinuto: 'cfg-valor-minuto',
+};
+
+function numeroNaoNegativo(value) {
+  const numero = Number(String(value ?? '').replace(',', '.'));
+  return Number.isFinite(numero) && numero > 0 ? numero : 0;
+}
+
+function calcularOrcamentoValores(valores = {}) {
+  const km = numeroNaoNegativo(valores.km);
+  const tempoMin = numeroNaoNegativo(valores.tempoMin);
+  const pedagios = numeroNaoNegativo(valores.pedagios);
+  const adicional = numeroNaoNegativo(valores.adicional);
+  const carroSemana = numeroNaoNegativo(valores.carroSemana);
+  const kmSemana = numeroNaoNegativo(valores.kmSemana);
+  const consumoKmLitro = numeroNaoNegativo(valores.consumoKmLitro);
+  const precoCombustivel = numeroNaoNegativo(valores.precoCombustivel);
+  const valorMinuto = numeroNaoNegativo(valores.valorMinuto);
+
+  // Custo do km do carro é sem combustível. Combustível entra separado,
+  // porque o preço do litro varia por posto, promoção e dia.
+  // Custos por km são arredondados para centavos, do mesmo jeito que são
+  // exibidos na tela. Ex.: 935 / 1500 = R$ 0,62/km e 3,70 / 10 = R$ 0,37/km.
+  const arredondarCentavos = (valor) => Math.round(valor * 100) / 100;
+  const custoCarroKm = kmSemana > 0 ? arredondarCentavos(carroSemana / kmSemana) : 0;
+  const custoCombustivelKm =
+    consumoKmLitro > 0 ? arredondarCentavos(precoCombustivel / consumoKmLitro) : 0;
+  const custoTotalKm = custoCarroKm + custoCombustivelKm;
+
+  const valorKm = km * custoTotalKm;
+  const valorTempo = tempoMin * valorMinuto;
+  const precoFinal = valorKm + valorTempo + pedagios + adicional;
+  const precoKm = km > 0 ? precoFinal / km : 0;
+
+  return {
+    km,
+    tempoMin,
+    pedagios,
+    adicional,
+    custoCarroKm,
+    custoCombustivelKm,
+    custoTotalKm,
+    valorKm,
+    valorTempo,
+    precoFinal,
+    precoKm,
+  };
+}
+
+function chaveConfigOrcamento() {
+  const usuarioId = state.usuarioAtual?.id || 'sem-login';
+  return `controle-orcamento-config:${usuarioId}`;
+}
+
+function lerConfigOrcamentoSalva() {
+  try {
+    const salva = JSON.parse(localStorage.getItem(chaveConfigOrcamento()) || 'null');
+    if (!salva || typeof salva !== 'object') return { ...ORCAMENTO_CONFIG_PADRAO };
+    return {
+      carroSemana: numeroNaoNegativo(salva.carroSemana) || ORCAMENTO_CONFIG_PADRAO.carroSemana,
+      kmSemana: numeroNaoNegativo(salva.kmSemana) || ORCAMENTO_CONFIG_PADRAO.kmSemana,
+      consumoKmLitro:
+        numeroNaoNegativo(salva.consumoKmLitro) || ORCAMENTO_CONFIG_PADRAO.consumoKmLitro,
+      precoCombustivel: numeroNaoNegativo(salva.precoCombustivel),
+      valorMinuto: numeroNaoNegativo(salva.valorMinuto),
+    };
+  } catch (error) {
+    return { ...ORCAMENTO_CONFIG_PADRAO };
+  }
+}
+
+function preencherConfigOrcamento(config) {
+  Object.entries(ORCAMENTO_CAMPOS_CONFIG).forEach(([campo, id]) => {
+    if (el(id)) el(id).value = config[campo];
+  });
+}
+
+function lerConfigOrcamentoDaTela() {
+  const config = {};
+  Object.entries(ORCAMENTO_CAMPOS_CONFIG).forEach(([campo, id]) => {
+    config[campo] = numeroNaoNegativo(el(id)?.value);
+  });
+  return config;
+}
+
+function salvarConfigOrcamento(config) {
+  try {
+    localStorage.setItem(chaveConfigOrcamento(), JSON.stringify(config));
+  } catch (error) {
+    // Sem armazenamento disponível o orçamento continua calculando na tela.
+  }
+}
+
+function carregarConfigOrcamento() {
+  preencherConfigOrcamento(lerConfigOrcamentoSalva());
+  atualizarOrcamento(false);
+}
+
+function formatarNumero(valor, casas = 1) {
+  return Number(valor || 0).toLocaleString('pt-BR', {
+    minimumFractionDigits: casas,
+    maximumFractionDigits: casas,
+  });
+}
+
+function montarTextoClienteOrcamento(resultado) {
+  const inicio = el('orc-inicio')?.value.trim();
+  const destino = el('orc-destino')?.value.trim();
+  const partida = el('orc-partida')?.value;
+  const partes = [];
+
+  if (inicio && destino) {
+    partes.push(`Olá! Viagem ${inicio} - ${destino}`);
+  } else if (destino) {
+    partes.push(`Olá! Viagem para ${destino}`);
+  } else if (inicio) {
+    partes.push(`Olá! Viagem saindo de ${inicio}`);
+  } else {
+    partes.push('Olá! Segue o valor da viagem');
+  }
+
+  if (resultado.km > 0) {
+    partes[0] += `, ${formatarNumero(resultado.km)} km`;
+  }
+  partes[0] += `, ${formatCurrency(resultado.precoFinal)}.`;
+
+  if (partida) {
+    const dataPartida = new Date(partida);
+    if (!Number.isNaN(dataPartida.getTime())) {
+      const quando = dataPartida.toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      partes.push(`Partida: ${quando}.`);
+    }
+  }
+
+  const extras = resultado.pedagios + resultado.adicional;
+  if (extras > 0) {
+    partes.push(
+      `Já inclui pedágios e valor adicional de ${formatCurrency(extras)}, sem cobrança extra depois.`,
+    );
+  }
+
+  return partes.join(' ');
+}
+
+function atualizarOrcamento(salvarConfig = true) {
+  const config = lerConfigOrcamentoDaTela();
+  if (salvarConfig) salvarConfigOrcamento(config);
+
+  const resultado = calcularOrcamentoValores({
+    ...config,
+    km: el('orc-km')?.value,
+    tempoMin: el('orc-tempo')?.value,
+    pedagios: el('orc-pedagios')?.value,
+    adicional: el('orc-adicional')?.value,
+  });
+
+  el('orc-custo-carro-km').textContent = formatCurrency(resultado.custoCarroKm);
+  el('orc-custo-comb-km').textContent = formatCurrency(resultado.custoCombustivelKm);
+  el('orc-custo-total-km').textContent = formatCurrency(resultado.custoTotalKm);
+  el('orc-valor-minuto-resumo').textContent = formatCurrency(config.valorMinuto);
+  el('orc-preco-final').textContent = formatCurrency(resultado.precoFinal);
+  el('orc-preco-km').textContent = formatCurrency(resultado.precoKm);
+
+  const avisos = [];
+  if (config.kmSemana <= 0) avisos.push('Informe os km por semana para calcular o custo do carro por km.');
+  if (config.consumoKmLitro <= 0) avisos.push('Informe o consumo em km/l para calcular o combustível por km.');
+  el('orc-config-msg').textContent = avisos.join(' ');
+  el('orc-msg').textContent =
+    resultado.km > 0 ? '' : 'Informe os KM da viagem para ver o preço e o R$/km.';
+
+  el('orc-detalhamento').innerHTML = [
+    ['KM x custo total por km', resultado.valorKm],
+    ['Tempo de viagem', resultado.valorTempo],
+    ['Pedágios', resultado.pedagios],
+    ['Valor adicional', resultado.adicional],
+    ['Preço final', resultado.precoFinal],
+  ]
+    .map(
+      ([rotulo, valor]) =>
+        `<div><span>${rotulo}</span><strong>${formatCurrency(valor)}</strong></div>`,
+    )
+    .join('');
+
+  el('orc-texto-cliente').value = montarTextoClienteOrcamento(resultado);
+  return resultado;
+}
+
+async function copiarTextoOrcamento() {
+  const texto = el('orc-texto-cliente').value;
+  const msg = el('orc-copiar-msg');
+  try {
+    await navigator.clipboard.writeText(texto);
+    msg.textContent = 'Texto copiado.';
+  } catch (error) {
+    el('orc-texto-cliente').select();
+    document.execCommand('copy');
+    msg.textContent = 'Texto copiado.';
+  }
+}
+
+async function compartilharTextoOrcamento() {
+  const texto = el('orc-texto-cliente').value;
+  if (navigator.share) {
+    try {
+      await navigator.share({ text: texto });
+      el('orc-copiar-msg').textContent = '';
+      return;
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+    }
+  }
+  await copiarTextoOrcamento();
+}
+
+if (typeof window !== 'undefined') {
+  window.ControleOrcamento = { calcular: calcularOrcamentoValores };
+}
+
 function setActiveView(viewName) {
   state.activeView = viewName;
-  const lancamentosView = el('view-lancamentos');
-  const relatoriosView = el('view-relatorios');
-  const tabLancamentos = el('tab-lancamentos');
-  const tabRelatorios = el('tab-relatorios');
+  const views = {
+    lancamentos: ['view-lancamentos', 'tab-lancamentos'],
+    relatorios: ['view-relatorios', 'tab-relatorios'],
+    orcamento: ['view-orcamento', 'tab-orcamento'],
+  };
 
-  if (viewName === 'lancamentos') {
-    lancamentosView.classList.remove('hidden');
-    relatoriosView.classList.add('hidden');
-    tabLancamentos.classList.add('active');
-    tabRelatorios.classList.remove('active');
-  } else {
-    lancamentosView.classList.add('hidden');
-    relatoriosView.classList.remove('hidden');
-    tabLancamentos.classList.remove('active');
-    tabRelatorios.classList.add('active');
-  }
+  Object.entries(views).forEach(([nome, [viewId, tabId]]) => {
+    el(viewId)?.classList.toggle('hidden', nome !== viewName);
+    el(tabId)?.classList.toggle('active', nome === viewName);
+  });
 }
 
 function setActiveReport(periodo) {
@@ -951,6 +1188,23 @@ function setupEventListeners() {
 
   el('tab-lancamentos').addEventListener('click', () => setActiveView('lancamentos'));
   el('tab-relatorios').addEventListener('click', () => setActiveView('relatorios'));
+  el('tab-orcamento').addEventListener('click', () => setActiveView('orcamento'));
+
+  [
+    ...Object.values(ORCAMENTO_CAMPOS_CONFIG),
+    'orc-inicio',
+    'orc-destino',
+    'orc-partida',
+    'orc-km',
+    'orc-tempo',
+    'orc-pedagios',
+    'orc-adicional',
+  ].forEach((campo) => {
+    el(campo)?.addEventListener('input', () => atualizarOrcamento());
+    el(campo)?.addEventListener('change', () => atualizarOrcamento());
+  });
+  el('btn-orc-copiar')?.addEventListener('click', copiarTextoOrcamento);
+  el('btn-orc-compartilhar')?.addEventListener('click', compartilharTextoOrcamento);
   document.querySelectorAll('.report-periods button').forEach((button) => {
     button.addEventListener('click', () => setActiveReport(button.dataset.period));
   });
@@ -1019,6 +1273,8 @@ function init() {
   setupEventListeners();
   setupPwaInstall();
   updateAuthMode();
+  preencherConfigOrcamento(ORCAMENTO_CONFIG_PADRAO);
+  atualizarOrcamento(false);
   setActiveView('lancamentos');
   calc();
   checarSessao();

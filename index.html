@@ -73,6 +73,9 @@
         <button id="tab-relatorios" class="tab" type="button">
           Relatórios / Dashboard
         </button>
+        <button id="tab-orcamento" class="tab" type="button">
+          Orçamento
+        </button>
       </div>
 
       <div id="view-lancamentos">
@@ -234,6 +237,137 @@
               <tbody id="report-table-body"></tbody>
             </table>
           </div>
+        </div>
+      </div>
+      <div id="view-orcamento" class="hidden">
+        <div class="sub">Orçamento de viagem particular • Preço final e R$/km</div>
+
+        <div class="card">
+          <div class="inline-actions">
+            <b>Suas configurações</b>
+            <span class="small">Salvas neste aparelho para a sua conta</span>
+          </div>
+          <p class="small config-note">
+            Os valores abaixo são só um ponto de partida editável. Ajuste para os
+            custos do seu carro: o custo do km do carro é sem combustível, e o
+            preço do combustível pode mudar a cada abastecimento.
+          </p>
+
+          <div class="row">
+            <div>
+              <label for="cfg-carro-semana">Valor do carro por semana R$</label>
+              <input type="number" id="cfg-carro-semana" min="0" step="0.01" inputmode="decimal" />
+            </div>
+            <div>
+              <label for="cfg-km-semana">KM por semana</label>
+              <input type="number" id="cfg-km-semana" min="0" step="1" inputmode="decimal" />
+            </div>
+          </div>
+
+          <div class="row">
+            <div>
+              <label for="cfg-consumo">Consumo km/l</label>
+              <input type="number" id="cfg-consumo" min="0" step="0.1" inputmode="decimal" />
+            </div>
+            <div>
+              <label for="cfg-combustivel-preco">Preço do combustível R$/litro</label>
+              <input type="number" id="cfg-combustivel-preco" min="0" step="0.01" inputmode="decimal" />
+            </div>
+          </div>
+
+          <label for="cfg-valor-minuto">Valor ideal por minuto de viagem R$</label>
+          <input type="number" id="cfg-valor-minuto" min="0" step="0.01" inputmode="decimal" />
+
+          <div class="metrics">
+            <div class="metric blue">
+              <b>Carro R$/km</b>
+              <span id="orc-custo-carro-km">R$ 0,00</span>
+            </div>
+            <div class="metric orange">
+              <b>Combustível R$/km</b>
+              <span id="orc-custo-comb-km">R$ 0,00</span>
+            </div>
+            <div class="metric green">
+              <b>Custo total R$/km</b>
+              <span id="orc-custo-total-km">R$ 0,00</span>
+            </div>
+            <div class="metric">
+              <b>Valor por minuto</b>
+              <span id="orc-valor-minuto-resumo">R$ 0,00</span>
+            </div>
+          </div>
+          <div id="orc-config-msg" class="small config-msg" role="status"></div>
+        </div>
+
+        <div class="card">
+          <div class="inline-actions">
+            <b>Novo orçamento</b>
+            <span class="small">KM, tempo e pedágios editáveis</span>
+          </div>
+
+          <label for="orc-inicio">Endereço de início</label>
+          <input type="text" id="orc-inicio" placeholder="Ex.: Campinas" autocomplete="street-address" />
+
+          <label for="orc-destino">Endereço de destino</label>
+          <input type="text" id="orc-destino" placeholder="Ex.: Jundiaí" autocomplete="street-address" />
+
+          <label for="orc-partida">Horário de partida</label>
+          <input type="datetime-local" id="orc-partida" />
+
+          <div class="row">
+            <div>
+              <label for="orc-km">KM da viagem</label>
+              <input type="number" id="orc-km" min="0" step="0.1" inputmode="decimal" placeholder="48" />
+            </div>
+            <div>
+              <label for="orc-tempo">Tempo de viagem (minutos)</label>
+              <input type="number" id="orc-tempo" min="0" step="1" inputmode="decimal" placeholder="50" />
+            </div>
+          </div>
+
+          <div class="row">
+            <div>
+              <label for="orc-pedagios">Pedágios R$</label>
+              <input type="number" id="orc-pedagios" min="0" step="0.01" inputmode="decimal" placeholder="14,30" />
+            </div>
+            <div>
+              <label for="orc-adicional">Valor adicional R$</label>
+              <input type="number" id="orc-adicional" min="0" step="0.01" inputmode="decimal" placeholder="Ex.: pedágio da volta" />
+            </div>
+          </div>
+          <p class="small config-note">
+            Use o valor adicional para incluir algo manual, por exemplo o
+            pedágio da volta. A busca automática de rota pode preencher KM,
+            tempo e pedágios numa próxima fase.
+          </p>
+
+          <div class="metrics">
+            <div class="metric green">
+              <b>Preço final</b>
+              <span id="orc-preco-final">R$ 0,00</span>
+            </div>
+            <div class="metric blue">
+              <b>R$/km</b>
+              <span id="orc-preco-km">R$ 0,00</span>
+            </div>
+          </div>
+
+          <div id="orc-detalhamento" class="orc-detail" aria-live="polite"></div>
+          <div id="orc-msg" class="small config-msg" role="status"></div>
+        </div>
+
+        <div class="card">
+          <div class="inline-actions">
+            <b>Texto para o cliente</b>
+            <span class="small">Direto, sem seus custos</span>
+          </div>
+          <label for="orc-texto-cliente">Mensagem pronta</label>
+          <textarea id="orc-texto-cliente" rows="4" readonly></textarea>
+          <button class="btn" id="btn-orc-copiar" type="button">Copiar texto</button>
+          <button class="btn btn-secondary" id="btn-orc-compartilhar" type="button">
+            Compartilhar
+          </button>
+          <div id="orc-copiar-msg" class="small config-msg" role="status"></div>
         </div>
       </div>
     </div>
