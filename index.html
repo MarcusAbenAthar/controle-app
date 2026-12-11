@@ -16,10 +16,10 @@
     />
     <meta name="apple-mobile-web-app-title" content="Controle" />
 
-    <link rel="stylesheet" href="styles.css?v=3" />
+    <link rel="stylesheet" href="styles.css?v=4" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="script.js?v=3" defer></script>
+    <script src="script.js?v=4" defer></script>
   </head>
   <body>
     <div id="auth-screen" class="card">
@@ -302,7 +302,7 @@
         <div class="card">
           <div class="inline-actions">
             <b>Novo orçamento</b>
-            <span class="small">KM, tempo e pedágios editáveis</span>
+            <span class="small">KM e tempo automáticos pela rota</span>
           </div>
 
           <label for="orc-inicio">Endereço de início</label>
@@ -311,8 +311,14 @@
           <label for="orc-destino">Endereço de destino</label>
           <input type="text" id="orc-destino" placeholder="Ex.: Jundiaí" autocomplete="street-address" />
 
-          <label for="orc-partida">Horário de partida</label>
-          <input type="datetime-local" id="orc-partida" />
+          <button class="btn btn-secondary" id="btn-orc-buscar-rota" type="button">
+            Buscar KM e tempo
+          </button>
+          <div id="orc-rota-msg" class="small config-msg orc-rota-msg" role="status" aria-live="polite"></div>
+          <p class="small orc-atribuicao">
+            Rota © OpenStreetMap / OSRM. Tempo estimado sem trânsito ao vivo;
+            pedágios continuam manuais e editáveis nesta fase.
+          </p>
 
           <div class="row">
             <div>
@@ -336,9 +342,10 @@
             </div>
           </div>
           <p class="small config-note">
-            Use o valor adicional para incluir algo manual, por exemplo o
-            pedágio da volta. A busca automática de rota pode preencher KM,
-            tempo e pedágios numa próxima fase.
+            Ao preencher início e destino, KM e tempo são buscados
+            automaticamente e continuam editáveis. Pedágios são manuais
+            nesta fase. Use o valor adicional para incluir algo manual, por
+            exemplo o pedágio da volta.
           </p>
 
           <div class="metrics">

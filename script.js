@@ -900,9 +900,9 @@ function renderChart(canvasId, config) {
 // ---- Orçamento de viagem particular ----
 // Configurações são do motorista logado, nunca valores fixos do produto.
 // Nesta fase elas ficam em localStorage, chaveadas pelo id do usuário do
-// Supabase, para não exigir uma nova tabela. KM, tempo e pedágios são
-// editáveis manualmente; uma rota automática futura só preencherá esses
-// campos, sem mudar a fórmula abaixo.
+// Supabase, para não exigir uma nova tabela. KM e tempo são buscados
+// automaticamente pela rota (buscarRotaViagem) e continuam editáveis;
+// pedágios e valor adicional são manuais nesta fase, sem mudar a fórmula.
 const ORCAMENTO_CONFIG_PADRAO = {
   carroSemana: 935,
   kmSemana: 1500,
@@ -1024,7 +1024,6 @@ function formatarNumero(valor, casas = 1) {
 function montarTextoClienteOrcamento(resultado) {
   const inicio = el('orc-inicio')?.value.trim();
   const destino = el('orc-destino')?.value.trim();
-  const partida = el('orc-partida')?.value;
   const partes = [];
 
   if (inicio && destino) {
@@ -1041,19 +1040,6 @@ function montarTextoClienteOrcamento(resultado) {
     partes[0] += `, ${formatarNumero(resultado.km)} km`;
   }
   partes[0] += `, ${formatCurrency(resultado.precoFinal)}.`;
-
-  if (partida) {
-    const dataPartida = new Date(partida);
-    if (!Number.isNaN(dataPartida.getTime())) {
-      const quando = dataPartida.toLocaleString('pt-BR', {
-        day: '2-digit',
-        month: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-      partes.push(`Partida: ${quando}.`);
-    }
-  }
 
   const extras = resultado.pedagios + resultado.adicional;
   if (extras > 0) {
@@ -1108,6 +1094,156 @@ function atualizarOrcamento(salvarConfig = true) {
   return resultado;
 }
 
+// ---- Busca automática de rota (KM e tempo) ----
+// Provedor atual, sem chave no front-end: geocodificação Nominatim/
+// OpenStreetMap + rota OSRM público. Para trocar no futuro por Google
+// Routes (pedágio, trânsito e horário de partida), basta substituir
+// buscarRotaViagem por uma chamada a um backend seguro (ex.: Edge
+// Function do Supabase) que guarde a chave; nunca colocar a chave aqui.
+// Retorno esperado de qualquer provedor: { km, tempoMin }.
+let ultimaChaveBuscaRota = '';
+let buscaRotaEmAndamento = false;
+
+function chaveBuscaRota(inicio, destino) {
+  const normalizar = (valor) =>
+    String(valor || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
+  return `${normalizar(inicio)}|${normalizar(destino)}`;
+}
+
+async function fetchJsonComTimeout(url, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resposta = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'Accept-Language': 'pt-BR' },
+    });
+    if (!resposta.ok) {
+      throw new Error(`Serviço de rota respondeu ${resposta.status}.`);
+    }
+    return await resposta.json();
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw new Error('A busca da rota demorou demais. Tente novamente.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function geocodificarEnderecoOrcamento(endereco, rotulo) {
+  const params = new URLSearchParams({
+    format: 'jsonv2',
+    limit: '1',
+    countrycodes: 'br',
+    q: endereco,
+  });
+  const dados = await fetchJsonComTimeout(
+    `https://nominatim.openstreetmap.org/search?${params.toString()}`,
+  );
+  const primeiro = Array.isArray(dados) ? dados[0] : null;
+  const lat = Number(primeiro?.lat);
+  const lon = Number(primeiro?.lon);
+  if (!primeiro || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+    throw new Error(
+      `Não encontrei o endereço de ${rotulo}. Confira e tente deixar mais completo, com cidade e estado.`,
+    );
+  }
+  return { lat, lon };
+}
+
+async function buscarRotaViagem(inicio, destino) {
+  const origem = await geocodificarEnderecoOrcamento(inicio, 'início');
+  // Nominatim público pede no máximo 1 requisição por segundo.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const chegada = await geocodificarEnderecoOrcamento(destino, 'destino');
+  const coordenadas =
+    `${origem.lon},${origem.lat};${chegada.lon},${chegada.lat}`;
+  const dados = await fetchJsonComTimeout(
+    `https://router.project-osrm.org/route/v1/driving/${coordenadas}?overview=false&steps=false`,
+  );
+  const rota = dados?.routes?.[0];
+  const distanciaMetros = Number(rota?.distance);
+  const duracaoSegundos = Number(rota?.duration);
+  if (
+    dados?.code !== 'Ok' ||
+    !Number.isFinite(distanciaMetros) ||
+    !Number.isFinite(duracaoSegundos)
+  ) {
+    throw new Error('Não encontrei uma rota de carro entre esses endereços.');
+  }
+  return {
+    km: Math.round(distanciaMetros / 100) / 10,
+    tempoMin: Math.ceil(duracaoSegundos / 60),
+  };
+}
+
+async function buscarKmTempoOrcamento({ forcar = false } = {}) {
+  const inicio = el('orc-inicio')?.value.trim() || '';
+  const destino = el('orc-destino')?.value.trim() || '';
+  const msg = el('orc-rota-msg');
+  const botao = el('btn-orc-buscar-rota');
+
+  if (!inicio || !destino) {
+    if (forcar && msg) {
+      msg.textContent = 'Preencha o endereço de início e o de destino para buscar KM e tempo.';
+    }
+    return;
+  }
+
+  const chave = chaveBuscaRota(inicio, destino);
+  if (buscaRotaEmAndamento) return;
+  if (!forcar && chave === ultimaChaveBuscaRota) return;
+
+  buscaRotaEmAndamento = true;
+  ultimaChaveBuscaRota = chave;
+  if (botao) {
+    botao.disabled = true;
+    botao.textContent = 'Buscando rota...';
+  }
+  if (msg) msg.textContent = 'Buscando KM e tempo da rota...';
+
+  try {
+    const rota = await buscarRotaViagem(inicio, destino);
+    // Se os endereços mudaram durante a busca, não sobrescreve a tela
+    // com resultado do par antigo.
+    const chaveAtual = chaveBuscaRota(
+      el('orc-inicio')?.value.trim() || '',
+      el('orc-destino')?.value.trim() || '',
+    );
+    if (chaveAtual !== chave) {
+      if (ultimaChaveBuscaRota === chave) ultimaChaveBuscaRota = '';
+      queueMicrotask(() => buscarKmTempoOrcamento());
+      return;
+    }
+
+    el('orc-km').value = rota.km.toFixed(1);
+    el('orc-tempo').value = rota.tempoMin;
+    atualizarOrcamento();
+    if (msg) {
+      msg.textContent =
+        `Rota encontrada: ${formatarNumero(rota.km)} km, cerca de ` +
+        `${rota.tempoMin} min. Confira os endereços; pedágios continuam manuais.`;
+    }
+  } catch (error) {
+    // Permite tentar de novo o mesmo par depois de um erro.
+    if (ultimaChaveBuscaRota === chave) ultimaChaveBuscaRota = '';
+    if (msg) {
+      const mensagemConhecida = /^(Não |Serviço |A busca )/.test(error?.message || '');
+      msg.textContent = mensagemConhecida
+        ? error.message
+        : 'Não consegui buscar a rota agora. Confira a conexão ou preencha KM e tempo manualmente.';
+    }
+  } finally {
+    buscaRotaEmAndamento = false;
+    if (botao) {
+      botao.disabled = false;
+      botao.textContent = 'Buscar KM e tempo';
+    }
+  }
+}
+
 async function copiarTextoOrcamento() {
   const texto = el('orc-texto-cliente').value;
   const msg = el('orc-copiar-msg');
@@ -1136,7 +1272,7 @@ async function compartilharTextoOrcamento() {
 }
 
 if (typeof window !== 'undefined') {
-  window.ControleOrcamento = { calcular: calcularOrcamentoValores };
+  window.ControleOrcamento = { calcular: calcularOrcamentoValores, buscarRota: buscarRotaViagem };
 }
 
 function setActiveView(viewName) {
@@ -1194,7 +1330,6 @@ function setupEventListeners() {
     ...Object.values(ORCAMENTO_CAMPOS_CONFIG),
     'orc-inicio',
     'orc-destino',
-    'orc-partida',
     'orc-km',
     'orc-tempo',
     'orc-pedagios',
@@ -1202,6 +1337,12 @@ function setupEventListeners() {
   ].forEach((campo) => {
     el(campo)?.addEventListener('input', () => atualizarOrcamento());
     el(campo)?.addEventListener('change', () => atualizarOrcamento());
+  });
+  el('btn-orc-buscar-rota')?.addEventListener('click', () =>
+    buscarKmTempoOrcamento({ forcar: true }),
+  );
+  ['orc-inicio', 'orc-destino'].forEach((campo) => {
+    el(campo)?.addEventListener('change', () => buscarKmTempoOrcamento());
   });
   el('btn-orc-copiar')?.addEventListener('click', copiarTextoOrcamento);
   el('btn-orc-compartilhar')?.addEventListener('click', compartilharTextoOrcamento);

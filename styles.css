@@ -712,3 +712,20 @@ textarea:focus {
     font-size: 12px;
   }
 }
+
+.orc-rota-msg {
+  color: var(--muted);
+}
+
+.orc-atribuicao {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  margin-top: 8px;
+}
+
+.btn:disabled {
+  cursor: wait;
+  opacity: 0.65;
+  transform: none;
+}
