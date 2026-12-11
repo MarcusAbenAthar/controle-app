@@ -1,8 +1,8 @@
-const CACHE_NAME = 'controle-diario-v2';
+const CACHE_NAME = 'controle-diario-v3';
 const APP_SHELL = [
   './index.html',
-  './styles.css',
-  './script.js',
+  './styles.css?v=3',
+  './script.js?v=3',
   './manifest.json',
   './icons/icon-192.svg',
   './icons/icon-512.svg',
